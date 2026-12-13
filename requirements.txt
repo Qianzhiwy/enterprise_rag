@@ -1,0 +1,35 @@
+# --- 核心框架 ---
+langchain==1.3.18
+langchain-core==1.6.1
+langchain-openai==1.6.0
+langchain-classic==1.0.8
+langchain-community==0.4.2
+langchain-text-splitters==1.1.2
+openai==3.7.0
+
+# --- Agent 工作流 ---
+langgraph==1.2.11
+langgraph-checkpoint==4.2.0
+langgraph-checkpoint-postgres==3.1.2
+
+# --- 存储（向量库 + checkpoint + 审计表）---
+langchain-postgres==0.0.17
+psycopg[binary]==3.3.5
+psycopg-pool==3.3.1
+pgvector==0.3.6
+
+# --- 检索 ---
+rank-bm25==0.2.2
+
+# --- 文档解析 ---
+langchain-docling==3.0.0
+docling>=2.0
+
+# --- 基础设施 ---
+pydantic==2.13.5
+python-dotenv==1.2.3
+requests==2.34.2
+
+# --- API 层 ---
+fastapi==0.166.0
+uvicorn[standard]==0.56.0
