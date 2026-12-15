@@ -30,6 +30,7 @@ from tools import get_registry
 from observability.logging import get_logger
 from langgraph.types import interrupt
 from graph.policy import wants_ticket
+from tools.get_document import _MAX_CHARS_LIMIT
 
 logger = get_logger("agent_loop")
 
@@ -47,6 +48,9 @@ TOOLS_BY_NAME = {spec.name: spec for spec in SPECS}
 # 模型在工单正文里引用检索结果时才会出现的字段名。
 # 用户原话里不会出现这些词，用来识别"自引证据"零误伤。
 _EVIDENCE_KEYS = ("knowledge_id", "document_id", "chunk_id")
+
+# 连续多少次 knowledge_search 空手而归就强制收手
+SEARCH_MAX_CONSECUTIVE_EMPTY = int(os.getenv("SEARCH_MAX_CONSECUTIVE_EMPTY", "3"))
 
 
 # ----------------------------------------------------------------------
@@ -269,6 +273,57 @@ def _shrink(payload, limit: int):
     return text[:limit] + "…（已截断）"
 
 
+def _served_full_document(state: GraphState, document_id: str) -> bool:
+    """该文档是否已经"没有新内容可给"了。
+
+    两种情况都算：
+      1. 上次返回 truncated=false —— 全文已给；
+      2. 上次已经用满单次上限（content 长度达到 _MAX_CHARS_LIMIT）——
+         文档本身超过上限，再读同一文档只会得到一模一样的 6000 字。
+    第二种是实测出来的：文档 6177 字 > 上限 6000，模型永远"没读全"，
+    于是反复 get_document，每次白烧 6000 字上下文。
+    """
+    if not document_id:
+        return False
+
+    for message in reversed(state.get("messages") or []):
+        if not isinstance(message, ToolMessage):
+            continue
+        if getattr(message, "name", None) != "get_document":
+            continue
+        try:
+            data = json.loads(str(message.content))
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict) or data.get("status") != "ok":
+            continue
+        if str(data.get("document_id") or "") != document_id:
+            continue
+
+        if data.get("truncated") is False:
+            return True
+        if int(data.get("max_chars") or 0) >= _MAX_CHARS_LIMIT:
+            return True
+
+    return False
+
+
+def _consecutive_empty_searches(state: GraphState) -> int:
+    """最近连续多少次 knowledge_search 没拿到任何引用。
+
+    只算"当前这一串空手而归"：遇到第一条有 citations 的结果就停，
+    不是整个会话的累计。误伤一个已经查到的证据没有意义。
+    """
+    count = 0
+    for entry in reversed(state.get("tool_audit") or []):
+        if entry.get("name") != "knowledge_search":
+            continue
+        if entry.get("status") == "ok" and entry.get("citations"):
+            break
+        count += 1
+    return count
+
+
 # ----------------------------------------------------------------------
 # tools：只负责"执行 + 回填 ToolMessage"
 # ----------------------------------------------------------------------
@@ -317,6 +372,38 @@ def tools_node(state: GraphState) -> dict:
             status = "forbidden"
             error_code = guard["code"]
             payload = {"status": "rejected", "message": guard["message"]}
+
+        elif name == "get_document" and _served_full_document(
+            state, str(args.get("document_id") or "")
+        ):
+            # 全文已给过，再读一遍只重复消耗上下文，不产生新信息
+            error_code = "duplicate_read"
+            payload = {
+                "status": "duplicate",
+                "document_id": args.get("document_id"),
+                "message": (
+                    "该文档上次已返回全文（truncated=false），内容在更早的工具结果里。"
+                    "请直接使用已有内容作答，不要重复读取；"
+                    "如果你还需要更多细节，请说明具体缺哪一段。"
+                ),
+            }
+
+        elif (
+            name == "knowledge_search"
+            and _consecutive_empty_searches(state) >= SEARCH_MAX_CONSECUTIVE_EMPTY
+        ):
+            # 换关键词换到预算烧光也找不到，就是知识库里没有。
+            # 让它继续搜只是把 120 秒和 2 万 token 花在一个已知的洞上。
+            status = "forbidden"
+            error_code = "search_exhausted"
+            payload = {
+                "status": "no_results",
+                "message": (
+                    f"本轮已连续 {SEARCH_MAX_CONSECUTIVE_EMPTY} 次检索无结果，"
+                    "知识库中很可能没有相关信息。不要再换关键词重试，"
+                    "直接告诉用户没有找到，并询问是否需要登记工单。"
+                ),
+            }
 
         else:
             try:
@@ -415,6 +502,49 @@ def approval_node(state: GraphState) -> dict:
     """
     last = state["messages"][-1]
     calls = list(getattr(last, "tool_calls", None) or [])
+
+    # 服务端证据校验必须放在 interrupt 之前。
+    # 放在 tools_node 的后果：用户点了批准，恢复执行时再被拒一次，
+    # 用户体验是"我批了却没生效"，而且他无从补救。
+    # 放在这里：不该建的单根本不会弹审批，模型自己看到理由去补检索。
+    blocked = {}
+    for call in calls:
+        if str(call.get("name") or "") == "create_ticket":
+            hit = guard_ticket(state, call.get("args") or {})
+            if hit:
+                blocked[str(call.get("id") or "")] = hit
+
+    if blocked:
+        # 同一批 tool_calls 必须每个都回 ToolMessage，
+        # 少一个后面的模型调用会因消息不成对而报错
+        rejected_messages = []
+        for call in calls:
+            cid = str(call.get("id") or "")
+            hit = blocked.get(cid)
+            if hit:
+                body = {"status": "rejected", "message": hit["message"]}
+            else:
+                body = {
+                    "status": "skipped",
+                    "message": "同批次建单被服务端校验拦截，本调用未执行。",
+                }
+            rejected_messages.append(
+                ToolMessage(
+                    content=json.dumps(body, ensure_ascii=False),
+                    tool_call_id=cid,
+                    name=str(call.get("name") or ""),
+                )
+            )
+        DEFAULT_AUDIT.record_step(
+            node="ticket_guard",
+            status="forbidden",
+            latency_ms=0,
+            tags={
+                "codes": [hit["code"] for hit in blocked.values()],
+                "stage": "pre_approval",
+            },
+        )
+        return {"messages": rejected_messages, "approval_decision": None}
 
     requests = []
     for call in calls:

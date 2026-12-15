@@ -30,6 +30,7 @@ def now_utc() -> datetime:
 
 
 def add_memory(
+    tenant_id: str,
     user_id: str,
     memory_type: MemoryType,
     content: str,
@@ -52,6 +53,7 @@ def add_memory(
 
     insert_memory(
         memory_id=uuid.UUID(memory.id),
+        tenant_id=tenant_id,
         user_id=memory.user_id,
         memory_type=memory.type,
         content=memory.content,
@@ -63,6 +65,7 @@ def add_memory(
 
 
 def update_memory(
+    tenant_id: str,
     user_id: str,
     memory_id: str,
     content: str,
@@ -79,6 +82,7 @@ def update_memory(
 
     updated_memory = update_memory_record(
         memory_id=uuid.UUID(memory_id),
+        tenant_id=tenant_id,
         user_id=user_id,
         content=content,
         memory_type=memory_type,
@@ -89,6 +93,7 @@ def update_memory(
 
 
 def delete_memory(
+    tenant_id: str,
     user_id: str,
     memory_id: str,
 ) -> None:
@@ -98,13 +103,15 @@ def delete_memory(
 
     delete_memory_record(
         memory_id=uuid.UUID(memory_id),
+        tenant_id=tenant_id,
         user_id=user_id,
     )
 
 
 def get_user_memories(
+    tenant_id: str,
     user_id: str,
 ) -> list[MemoryItem]:
-    records = list_memories(user_id)
+    records = list_memories(tenant_id, user_id)
 
     return [MemoryItem.model_validate(record) for record in records]

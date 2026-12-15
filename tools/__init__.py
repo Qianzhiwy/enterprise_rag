@@ -31,9 +31,14 @@ def build_registry() -> ToolRegistry:
         knowledge_search,
         risk=ToolRisk.READ,
         timeout_s=60.0,
-        max_output_chars=12000,
+        max_output_chars=14000,
     )
-    registry.register(get_document, risk=ToolRisk.READ, timeout_s=10.0)
+    registry.register(
+        get_document,
+        risk=ToolRisk.READ,
+        timeout_s=10.0,
+        max_output_chars=14000,
+    )
     registry.register(get_current_time, risk=ToolRisk.READ, timeout_s=3.0)
     registry.register(calculator, risk=ToolRisk.READ, timeout_s=3.0)
     # 唯一写操作：有副作用、可重试会重复建单 → 风险 WRITE、必须人工确认

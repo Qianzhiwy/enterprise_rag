@@ -6,6 +6,7 @@ logger = get_logger("memory.retriever")
 
 
 def retrieve_memories(
+    tenant_id: str,
     user_id: str,
     query: str,
     max_memories: int = 5,
@@ -15,6 +16,8 @@ def retrieve_memories(
     根据当前问题检索用户长期记忆。
 
     参数：
+    tenant_id：
+        当前租户。
 
     user_id：
         当前用户。
@@ -36,6 +39,7 @@ def retrieve_memories(
 
     try:
         results = search_memories(
+            tenant_id=tenant_id,
             user_id=user_id,
             query=query,
             top_k=max_memories,

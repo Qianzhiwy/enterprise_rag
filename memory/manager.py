@@ -105,6 +105,7 @@ def decide_memory_actions(
 
 
 def apply_memory_actions(
+    tenant_id: str,
     user_id: str,
     actions: MemoryActionResult,
 ) -> list[MemoryItem]:
@@ -119,6 +120,7 @@ def apply_memory_actions(
                 continue
 
             memory = add_memory(
+                tenant_id=tenant_id,
                 user_id=user_id,
                 memory_type=action.type or "other",
                 content=action.content,
@@ -135,6 +137,7 @@ def apply_memory_actions(
                 continue
 
             memory = update_memory(
+                tenant_id=tenant_id,
                 user_id=user_id,
                 memory_id=action.memory_id,
                 content=action.content,

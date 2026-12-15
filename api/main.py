@@ -112,6 +112,18 @@ async def trace_middleware(request: Request, call_next):
 # ----------------------------------------------------------------------
 # 辅助
 # ----------------------------------------------------------------------
+def _ckpt_key(tenant_id: str, thread_id: str) -> str:
+    """checkpointer 的物理键：按租户加命名空间。
+
+    为什么必须拼 tenant_id ——
+        thread_id 由客户端提供。租户 A 只要知道租户 B 的 thread_id，
+        调 /chat 就能接着读走 B 的整段对话历史（messages、summary 全在里面）。
+        拼接后两个租户的同一个 thread_id 落在不同命名空间，互相看不见：
+        对方拿到我的 thread_id，只会开出一个空的新会话，而不是接到我的历史后面。
+    """
+    return f"{tenant_id}:{thread_id}"
+
+
 def _lock(app: FastAPI, thread_id: str) -> asyncio.Lock:
     locks: dict[str, asyncio.Lock] = app.state.locks
     if thread_id not in locks:
@@ -318,11 +330,12 @@ async def chat(
     principal: Principal = Depends(require_quota),
 ) -> ChatResponse:
     thread_id = req.thread_id or f"th-{uuid.uuid4().hex[:12]}"
+    ckpt = _ckpt_key(principal.tenant_id, thread_id)
     trace_id = request.state.trace_id
-    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 40}
+    config = {"configurable": {"thread_id": ckpt}, "recursion_limit": 40}
     flow = app.state.flow
 
-    async with _hold(app, thread_id):
+    async with _hold(app, ckpt):
         snapshot = await asyncio.to_thread(flow.get_state, config)
         if _has_pending(snapshot):
             # 挂起中又发新问题：必须先处理掉那个审批，否则 state 会打架
@@ -357,11 +370,12 @@ async def approve(
     response: Response,
     principal: Principal = Depends(require_quota),
 ) -> ChatResponse:
-    config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 40}
+    ckpt = _ckpt_key(principal.tenant_id, thread_id)
+    config = {"configurable": {"thread_id": ckpt}, "recursion_limit": 40}
     flow = app.state.flow
     trace_id = request.state.trace_id
 
-    async with _hold(app, thread_id):
+    async with _hold(app, ckpt):
         snapshot = await asyncio.to_thread(flow.get_state, config)
 
         if not snapshot.values:

@@ -11,6 +11,7 @@ from typing import TypedDict
 
 class MemoryRecord(TypedDict):
     id: str
+    tenant_id: str
     user_id: str
     type: str
     content: str
@@ -30,6 +31,7 @@ def get_connection():
 
 def insert_memory(
     memory_id: UUID,
+    tenant_id: str,
     user_id: str,
     memory_type: str,
     content: str,
@@ -51,6 +53,7 @@ def insert_memory(
                 """
                 INSERT INTO user_memories (
                     id,
+                    tenant_id,
                     user_id,
                     type,
                     content,
@@ -65,11 +68,13 @@ def insert_memory(
                     %s,
                     %s,
                     %s,
+                    %s,
                     %s
                 )
                 """,
                 (
                     memory_id,
+                    tenant_id,
                     user_id,
                     memory_type,
                     content,
@@ -84,6 +89,7 @@ def insert_memory(
 
 def update_memory(
     memory_id: UUID,
+    tenant_id: str,
     user_id: str,
     content: str,
     updated_at: datetime,
@@ -109,6 +115,7 @@ def update_memory(
                         embedding = %s,
                         updated_at = %s
                     WHERE id = %s
+                      AND tenant_id = %s
                       AND user_id = %s
                     """,
                     (
@@ -116,6 +123,7 @@ def update_memory(
                         embedding,
                         updated_at,
                         memory_id,
+                        tenant_id,
                         user_id,
                     ),
                 )
@@ -129,6 +137,7 @@ def update_memory(
                         embedding = %s,
                         updated_at = %s
                     WHERE id = %s
+                      AND tenant_id = %s
                       AND user_id = %s
                     """,
                     (
@@ -137,6 +146,7 @@ def update_memory(
                         embedding,
                         updated_at,
                         memory_id,
+                        tenant_id,
                         user_id,
                     ),
                 )
@@ -148,19 +158,17 @@ def update_memory(
 
     return get_memory(
         memory_id=memory_id,
+        tenant_id=tenant_id,
         user_id=user_id,
     )
 
 
 def delete_memory(
     memory_id: UUID,
+    tenant_id: str,
     user_id: str,
 ) -> None:
-    """
-    删除长期记忆。
-
-    同样通过 user_id 做数据隔离。
-    """
+    """删除长期记忆。按 (tenant_id, user_id) 双条件删除。"""
 
     with get_connection() as conn:
         with conn.cursor() as cursor:
@@ -168,15 +176,19 @@ def delete_memory(
                 """
                 DELETE FROM user_memories
                 WHERE id = %s
+                  AND tenant_id = %s
+                  AND user_id = %s
                 """,
-                (memory_id, user_id),
+                (memory_id, tenant_id, user_id),
             )
-
+            if cursor.rowcount == 0:
+                raise ValueError("Memory 不存在，或不属于当前租户/用户")
         conn.commit()
 
 
 def get_memory(
     memory_id: UUID,
+    tenant_id: str,
     user_id: str,
 ) -> MemoryRecord:
     """
@@ -189,20 +201,15 @@ def get_memory(
 
             cursor.execute(
                 """
-                SELECT
-                    id,
-                    user_id,
-                    type,
-                    content,
-                    created_at,
-                    updated_at
+                SELECT id, tenant_id, user_id, type, content, created_at, updated_at
                 FROM user_memories
-                WHERE
-                    id = %s
-                    AND user_id = %s
+                WHERE id = %s
+                  AND tenant_id = %s
+                  AND user_id = %s
                 """,
                 (
                     memory_id,
+                    tenant_id,
                     user_id,
                 ),
             )
@@ -214,15 +221,17 @@ def get_memory(
 
     return {
         "id": str(row[0]),
-        "user_id": row[1],
-        "type": row[2],
-        "content": row[3],
-        "created_at": row[4],
-        "updated_at": row[5],
+        "tenant_id": row[1],
+        "user_id": row[2],
+        "type": row[3],
+        "content": row[4],
+        "created_at": row[5],
+        "updated_at": row[6],
     }
 
 
 def list_memories(
+    tenant_id: str,
     user_id: str,
 ) -> list[MemoryRecord]:
     """
@@ -242,16 +251,17 @@ def list_memories(
                 """
                 SELECT
                     id,
+                    tenant_id,
                     user_id,
                     type,
                     content,
                     created_at,
                     updated_at
                 FROM user_memories
-                WHERE user_id = %s
+                WHERE tenant_id = %s AND user_id = %s
                 ORDER BY created_at ASC
                 """,
-                (user_id,),
+                (tenant_id, user_id),
             )
 
             rows = cursor.fetchall()
@@ -259,17 +269,19 @@ def list_memories(
     return [
         {
             "id": str(row[0]),
-            "user_id": row[1],
-            "type": row[2],
-            "content": row[3],
-            "created_at": row[4],
-            "updated_at": row[5],
+            "tenant_id": row[1],
+            "user_id": row[2],
+            "type": row[3],
+            "content": row[4],
+            "created_at": row[5],
+            "updated_at": row[6],
         }
         for row in rows
     ]
 
 
 def search_memories(
+    tenant_id: str,
     user_id: str,
     query: str,
     top_k: int = 5,
@@ -289,6 +301,7 @@ def search_memories(
                 """
                 SELECT
                     id,
+                    tenant_id,
                     user_id,
                     type,
                     content,
@@ -296,12 +309,13 @@ def search_memories(
                     updated_at,
                     embedding <=> %s::vector AS distance
                 FROM user_memories
-                WHERE user_id = %s
+                WHERE tenant_id = %s AND user_id = %s
                 ORDER BY embedding <=> %s::vector
                 LIMIT %s
                 """,
                 (
                     query_embedding,
+                    tenant_id,
                     user_id,
                     query_embedding,
                     top_k,
@@ -313,12 +327,13 @@ def search_memories(
     return [
         {
             "id": row[0],
-            "user_id": row[1],
-            "type": row[2],
-            "content": row[3],
-            "created_at": row[4],
-            "updated_at": row[5],
-            "distance": float(row[6]),
+            "tenant_id": row[1],
+            "user_id": row[2],
+            "type": row[3],
+            "content": row[4],
+            "created_at": row[5],
+            "updated_at": row[6],
+            "distance": float(row[7]),
         }
         for row in rows
     ]

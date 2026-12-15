@@ -5,7 +5,7 @@ from langchain.tools import tool
 from ingestion.chunk_store import load_chunks
 from security.injection import scan
 
-_MAX_CHARS_LIMIT = 6000
+_MAX_CHARS_LIMIT = 12000
 _MIN_CHARS_LIMIT = 500
 
 
@@ -34,7 +34,10 @@ def get_document(document_id: str, max_chars: int = 1500) -> dict:
     前后文或同一文档其他章节时使用。
 
     document_id 必须来自 knowledge_search 结果里的 citations，
-    不要自己编造。max_chars 默认 1500，最大 6000。
+    不要自己编造。max_chars 默认 1500，最大 12000。
+
+    需要完整内容时直接传 12000 一次读完；不要先用小值试探再逐步加大，
+    同一文档读了全文后再次读取会被服务端拒绝。
     """
     doc_id = (document_id or "").strip()
     if not doc_id:
@@ -68,6 +71,7 @@ def get_document(document_id: str, max_chars: int = 1500) -> dict:
         "content": content,
         "truncated": truncated,
         "total_chars": len(full_text),
+        "max_chars": limit,
     }
 
     hits = scan(content)

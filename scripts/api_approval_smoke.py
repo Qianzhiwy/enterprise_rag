@@ -19,10 +19,10 @@ def q(topic: str) -> str:
     return f"帮我把这个问题登记成工单：{topic}，需要人工跟进（批次 {RUN}）"
 
 
-Q_REJECT = q("A350 商务舱的座位数在知识库里查不到")
-Q_APPROVE = q("A380 经济舱的行李额度在知识库里查不到")
-Q_RACE = q("贵宾休息室的开放时间在知识库里查不到")
-Q_PENDING = q("员工保险的报销流程在知识库里查不到")
+Q_REJECT = q("员工差旅报销的审批流程在知识库里查不到")
+Q_APPROVE = q("公司年假折算规则在知识库里查不到")
+Q_RACE = q("供应商付款账期在知识库里查不到")
+Q_PENDING = q("客户投诉升级机制在知识库里查不到")
 
 
 def parse(r: httpx.Response) -> dict:
@@ -44,7 +44,10 @@ def ticket_count() -> int:
 def trigger(client: httpx.Client, question: str) -> dict:
     r = client.post("/chat", json={"message": question})
     data = parse(r)
-    assert r.status_code == 202, f"应该 202 挂起，实际 {r.status_code}: {data}"
+    assert r.status_code == 202, (
+        f"应该 202 挂起，实际 {r.status_code}；"
+        f"answer={data.get('answer','')[:400]!r}"
+    )
     assert data["status"] == "pending_approval", data
     return data
 

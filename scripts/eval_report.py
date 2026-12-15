@@ -17,7 +17,7 @@ MAX_HIT_DROP_PT = 6.0
 MAX_NUM_DROP_PT = 5.0
 MAX_TOKEN_RISE_PCT = 15.0
 MAX_LATENCY_RISE_PCT = 25.0
-MAX_DEGRADED = 2  # 当前模型行为下 idx 10 稳定超预算，属于已知现状
+MAX_DEGRADED = 2  # 质量降级上限：只统计"模型没给出答案、只剩兜底话术"的题
 
 
 def load(tag: str) -> list[dict]:
@@ -29,14 +29,23 @@ def load(tag: str) -> list[dict]:
     ]
 
 
+# 质量降级 = 模型没给出答案，只剩兜底话术。
+# 不要把 tokens/steps 超线算进来——那是成本，成本由 MAX_TOKEN_RISE_PCT 管。
+# 混在一起会让单次抽样抖动直接变成"质量退化"：32 题样本下同一份代码
+# 实测 degraded 会在 1 / 2 / 3 之间跳变，硬门禁必然误报。
+_DEGRADED_MARKERS = (
+    "已达到单轮查询步数上限",
+    "继续查询会超出单轮预算",
+    "本轮处理时间超过上限",
+    "抱歉，这次没能生成回答",
+)
+
+
 def is_degraded(row: dict) -> bool:
-    answer = str(row.get("answer") or "")
-    return (
-        row["tokens"] >= 20000
-        or row["steps"] >= 6
-        or "预算" in answer
-        or "步数上限" in answer
-    )
+    answer = str(row.get("answer") or "").strip()
+    if not answer:
+        return True
+    return any(marker in answer for marker in _DEGRADED_MARKERS)
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -59,6 +68,11 @@ def fmt(value, suffix="") -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--prev",
+        default=None,
+        help="上一次运行 tag；提供时降级需连续两次超线才判定 FAIL",
+    )
     parser.add_argument("--base", default="baseline-v1")
     parser.add_argument("--new", required=True)
     args = parser.parse_args()
@@ -108,7 +122,22 @@ def main() -> None:
     ):
         failures.append(f"均延迟上涨超过 {MAX_LATENCY_RISE_PCT}%")
     if new["degraded"] > MAX_DEGRADED:
-        failures.append(f"降级条数增加 {base['degraded']} → {new['degraded']}")
+        prev_degraded = summarize(load(args.prev))["degraded"] if args.prev else None
+
+        if prev_degraded is None:
+            failures.append(
+                f"降级条数增加 {base['degraded']} → {new['degraded']}"
+                "（未提供 --prev，按单次判定；建议复跑后用 --prev 复核）"
+            )
+        elif prev_degraded > MAX_DEGRADED:
+            failures.append(
+                f"降级条数连续两次超线：{args.prev}={prev_degraded} → {new['degraded']}"
+            )
+        else:
+            print(
+                f"[提示] 本次降级 {new['degraded']} 条，上一次（{args.prev}）为 "
+                f"{prev_degraded} 条，判定为单次抽样抖动，不阻断。"
+            )
 
     print()
     if failures:

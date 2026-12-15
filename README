@@ -1,0 +1,55 @@
+# Enterprise RAG Agent
+
+基于 LangGraph 的企业知识库问答 Agent：ReAct 显式循环 + 混合检索 + 三级记忆，
+面向多租户 SaaS 场景，覆盖鉴权、隔离、脱敏、限流、写操作守卫、Prompt 注入防护。
+
+## 能力矩阵
+
+| 能力 | 实现 | 验收命令 | 实测 |
+|---|---|---|---|
+| ReAct 循环 | `graph/agent_loop.py` | `eval_run` | 均 1.3 步 |
+| 工具注册（双检锁单例） | `tools/registry.py` | `GET /health` | 5 个工具 |
+| 三级记忆 | `memory/` | `memory_tenant_check` | 5/5 |
+| 人机审批门禁 | `approval_node` | `api_approval_smoke` | 6 场景 |
+| 三维预算 | `budget_exceeded` | — | 6 步/20k tok/120s |
+| 租户文档隔离 | `retrieval/tenant_scope.py` | `tenant_isolation_check` | demo 3 / acme 0 |
+| 敏感信息脱敏 | `observability/redact.py` | `redact_check` | 15 项 |
+| 写操作证据守卫 | `guard_ticket` | `ticket_guard_check` | 8 项 |
+| Prompt 注入防护 | `security/injection.py` | `injection_check` | 13 项 |
+| 限流与配额 | `api/quota.py` | `quota_check --mode` | rpm+并发 |
+| 重复读抑制 | `_served_full_document` | `duplicate_read_check` | 6 项 |
+| 检索空手收手 | `_consecutive_empty_searches` | `search_exhausted_check` | 6 项 |
+| 记忆租户隔离 | `tenant_id` 全链路 | `memory_tenant_check` | 5/5 |
+| 会话命名空间 | `_ckpt_key` | `api_smoke` | 两轮一致 |
+
+## 基线
+
+| 版本 | 命中 | 数字 | tokens | 延迟 | 步数 | 降级 |
+|---|---|---|---|---|---|---|
+| stable-v3b | 100% | 100% | 7471.0 | 8707ms | 1.4 | 1 |
+| **tenant-final-v1** | **100%** | 99.1% | **6944.3** | **8120ms** | **1.3** | **0** |
+
+## 设计取舍（试过并否决的方案）
+
+| 方案 | 结论 | 原因 |
+|---|---|---|
+| Multi-query 分解检索 | 默认关闭 `MULTI_QUERY=0` | Comparative 类合并后仍是同一文档的多格式副本，全量评测无收益 |
+| 按文档 stem 去重 | 否决 | 同名不同格式内容是否等价无保证，误拦等于"答案读不到" |
+| 多 Agent 协作补检索 | 不适用 | 单知识库 + 5 工具，检索不到是召回问题，多 Agent 无益 |
+| 检索期重跑索引加 tenant_id | 否决 | 破坏历史基线可比性，改用应用层白名单 |
+
+## 已知限制
+
+- **多轮换词检索**：单题最高可达 19840 tokens（idx 10 / idx 31），根因是模型"有结果但不够"时反复换词，代码层无法判定充分性。方向是 self-RAG。
+- **get_document 无分页**：>12000 字的文档读不全。
+- **同文档多格式副本**：`_md`/`_pdf`/`_pptx` 会各读一次，无法安全合并。
+- **限流为内存态**：多副本部署失效，生产需换 Redis。
+
+## 快速开始
+
+​```powershell
+docker compose up -d                      # Postgres + pgvector
+python -m scripts.eval_run --per-type 4 --tag smoke
+python -m scripts.eval_report --base tenant-final-v1 --new smoke
+uvicorn api.main:app --port 8000
+​```

@@ -16,6 +16,7 @@ def retrieve_long_term_memory(
     state: GraphState,
 ) -> dict:
 
+    tenant_id = state["tenant_id"]
     user_id = state["user_id"]
 
     query = state.get(
@@ -27,6 +28,7 @@ def retrieve_long_term_memory(
         return {"long_term_memories": []}
 
     memories = retrieve_memories(
+        tenant_id=tenant_id,
         user_id=user_id,
         query=query,
         max_memories=5,
@@ -51,6 +53,7 @@ def extract_long_term_memory(
 
     user_message = str(latest_message.content)
 
+    tenant_id = state["tenant_id"]
     user_id = state["user_id"]
 
     extraction_result = extract_memories(user_message)
@@ -58,7 +61,7 @@ def extract_long_term_memory(
     if not extraction_result.memories:
         return {}
 
-    existing_memories = get_user_memories(user_id=user_id)
+    existing_memories = get_user_memories(tenant_id=tenant_id, user_id=user_id)
 
     action_result = decide_memory_actions(
         existing_memories=existing_memories,
@@ -66,6 +69,7 @@ def extract_long_term_memory(
     )
 
     apply_memory_actions(
+        tenant_id=tenant_id,
         user_id=user_id,
         actions=action_result,
     )

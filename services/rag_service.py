@@ -1,3 +1,4 @@
+import os
 from typing import TypedDict, cast
 
 from llm.gateway import get_gateway
@@ -15,6 +16,16 @@ from retrieval.vector import VectorSearchService
 from retrieval.window import expand_neighbors
 from observability.logging import current_tenant_id
 from retrieval.tenant_scope import allowed_documents
+from retrieval.multi_query import (
+    decompose,
+    merge_knowledge_results,
+    should_decompose,
+)
+
+
+def _multi_query_enabled() -> bool:
+    """比较类问题是否做多路检索。默认关：实测对当前语料无收益。"""
+    return os.getenv("MULTI_QUERY", "0") == "1"
 
 
 class RAGResponse(TypedDict):
@@ -198,16 +209,40 @@ class RAGService:
         allowed = self._allowed(tenant_id)
 
         try:
-            knowledge_results = hybrid_search(
-                query=query,
-                bm25_service=self.bm25_service,
-                vector_service=self.vector_service,
-                k=self.knowledge_k,
-                retrieval_k=self.retrieval_k,
-                rrf_k=60,
-                knowledge_top_n_documents=2,
-                allowed_document_ids=allowed,
-            )
+            # 比较类问题：拆成 2 个子查询各检索一次，合并后统一重排。
+            # 只影响检索，工具接口和 Agent 循环都不变。
+            queries = [query]
+            if _multi_query_enabled() and should_decompose(query):
+                queries = decompose(query)
+
+            if len(queries) > 1:
+                knowledge_results = merge_knowledge_results(
+                    [
+                        hybrid_search(
+                            query=sub_query,
+                            bm25_service=self.bm25_service,
+                            vector_service=self.vector_service,
+                            k=self.knowledge_k,
+                            retrieval_k=self.retrieval_k,
+                            rrf_k=60,
+                            knowledge_top_n_documents=2,
+                            allowed_document_ids=allowed,
+                        )
+                        for sub_query in queries
+                    ],
+                    top_k=self.knowledge_k,
+                )
+            else:
+                knowledge_results = hybrid_search(
+                    query=query,
+                    bm25_service=self.bm25_service,
+                    vector_service=self.vector_service,
+                    k=self.knowledge_k,
+                    retrieval_k=self.retrieval_k,
+                    rrf_k=60,
+                    knowledge_top_n_documents=2,
+                    allowed_document_ids=allowed,
+                )
 
             candidates = extract_rerank_candidates(
                 knowledge_results=knowledge_results,
